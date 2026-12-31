@@ -81,8 +81,36 @@ jobs:
       - name: Errors
         if: failure()
         run: |
+          # Each compiler error and failed test becomes an annotation on the check run.
           for f in build/test.log build/device.log; do
-            [ -f "$f" ] && { echo "== $f"; grep -E "error:|failed|Fatal" "$f" | sort -u | head -80; }
+            [ -f "$f" ] || continue
+            echo "== $f"; grep -E "error:|failed|Fatal" "$f" | sort -u | head -80
+            python3 - "$f" <<'PY'
+          import re, sys, os
+          seen = set()
+          root = os.getcwd().rsplit("/ios", 1)[0] + "/"
+          for line in open(sys.argv[1], errors="replace"):
+              m = re.match(r"^(/[^:]+):(\d+):(?:(\d+):)? (?:fatal )?error: (.*)$", line.strip())
+              t = re.match(r"^(/[^:]+):(\d+): error: -\[(\S+) (\S+)\] : (.*)$", line.strip())
+              if t:
+                  key = ("t", t.group(3), t.group(4))
+                  msg = f"{t.group(3)}.{t.group(4)}: {t.group(5)}"
+                  path, ln = t.group(1), t.group(2)
+              elif m:
+                  key = (m.group(1), m.group(2), m.group(4))
+                  msg, path, ln = m.group(4), m.group(1), m.group(2)
+              elif re.search(r"error:|Testing failed|BUILD FAILED|\*\* TEST FAILED", line):
+                  key = ("x", line.strip()); msg, path, ln = line.strip(), None, None
+              else:
+                  continue
+              if key in seen or len(seen) >= 45: continue
+              seen.add(key)
+              msg = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:900]
+              if path:
+                  print(f"::error file={path.replace(root, '')},line={ln}::{msg}")
+              else:
+                  print(f"::error::{msg}")
+          PY
           done
           echo "== tail"; tail -60 build/test.log 2>/dev/null || true
 
