@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check setup
+        id: setup
         env:
           FEEDBACK_REPO: ${{ vars.FEEDBACK_REPO }}
           HAS_TOKEN: ${{ secrets.FEEDBACK_REPO_TOKEN != '' }}
@@ -40,24 +41,34 @@ jobs:
           [ -n "$FEEDBACK_REPO" ] || missing="$missing variable FEEDBACK_REPO;"
           [ "$HAS_TOKEN" = true ] || missing="$missing secret FEEDBACK_REPO_TOKEN;"
           [ "$HAS_KEY" = true ] || missing="$missing secrets ASC_KEY_ID/ASC_ISSUER_ID/ASC_PRIVATE_KEY;"
-          if [ -n "$missing" ]; then echo "::error::Not set up yet. Missing:$missing see the top of this workflow file."; exit 1; fi
+          if [ -n "$missing" ]; then
+            # Skip quietly (no failure email every hour) until the secrets are added.
+            echo "::notice::Not set up yet, skipping. Missing:$missing see the top of this workflow file."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@v5
+        if: steps.setup.outputs.ready == 'true'
         with:
           sparse-checkout: .github/scripts
           path: src
 
       - uses: actions/checkout@v5
+        if: steps.setup.outputs.ready == 'true'
         with:
           repository: ${{ vars.FEEDBACK_REPO }}
           token: ${{ secrets.FEEDBACK_REPO_TOKEN }}
           path: feedback
 
       - uses: actions/setup-node@v5
+        if: steps.setup.outputs.ready == 'true'
         with:
           node-version: 22
 
       - name: Download feedback
+        if: steps.setup.outputs.ready == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -67,7 +78,7 @@ jobs:
         run: node src/.github/scripts/testflight-feedback.mjs
 
       - name: Save to the private repo
-        if: always()
+        if: always() && steps.setup.outputs.ready == 'true'
         working-directory: feedback
         run: |
           git config user.name "testflight-feedback"
