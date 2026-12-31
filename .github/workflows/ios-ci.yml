@@ -35,6 +35,7 @@ jobs:
       - name: Generate the Xcode project
         run: |
           xcodebuild -version
+          mkdir -p build
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
 
