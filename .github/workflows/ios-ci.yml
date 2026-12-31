@@ -1,0 +1,127 @@
+# Checks the iOS app on every pull request and push that changes ios/: builds it, runs the unit tests
+# on an iPhone simulator, and builds it unsigned for real iPhones (catches device-only build errors).
+# It needs no secrets. TestFlight builds come from Xcode Cloud (see ios/README.md).
+name: iOS checks
+
+on:
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios-ci.yml"]
+  push:
+    branches: [ios-native-app, main]
+    paths: ["ios/**", ".github/workflows/ios-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Generate the Xcode project
+        run: |
+          xcodebuild -version
+          mkdir -p build
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: ios/build/packages
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys, re
+          d = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in d if "iOS" in k), key=lambda k: [int(x) for x in re.findall(r"\d+", k)])
+          for rt in reversed(ios):
+              phones = [x for x in d[rt] if x["name"].startswith("iPhone")]
+              if phones: print(phones[0]["udid"]); break')
+          [ -n "$ID" ] || { echo "No iPhone simulator found"; xcrun simctl list devices available; exit 1; }
+          xcrun simctl list devices | grep "$ID"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests (simulator)
+        run: |
+          set -o pipefail
+          xcodebuild test -project PDFStudio.xcodeproj -scheme PDFStudio \
+            -destination "id=${{ steps.sim.outputs.id }}" \
+            -derivedDataPath build/sim -clonedSourcePackagesDirPath build/packages \
+            -only-testing:PDFStudioTests -resultBundlePath build/UnitTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/test.log \
+            | grep -E "error:|warning: .*deprecated|Test Case .*(passed|failed|skipped)|Executed [0-9]+ tests|TEST (SUCCEEDED|FAILED)|BUILD FAILED" || true
+          grep -q "TEST SUCCEEDED" build/test.log
+
+      - name: Build for iPhone (Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build -project PDFStudio.xcodeproj -scheme PDFStudio -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/device \
+            -clonedSourcePackagesDirPath build/packages CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/device.log \
+            | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build/device.log
+
+      - name: Errors
+        if: failure()
+        run: |
+          # Each compiler error and failed test becomes an annotation on the check run.
+          for f in build/test.log build/device.log; do
+            [ -f "$f" ] || continue
+            echo "== $f"; grep -E "error:|failed|Fatal" "$f" | sort -u | head -80
+            python3 - "$f" <<'PY'
+          import re, sys, os
+          seen = set()
+          root = os.getcwd().rsplit("/ios", 1)[0] + "/"
+          for line in open(sys.argv[1], errors="replace"):
+              m = re.match(r"^(/[^:]+):(\d+):(?:(\d+):)? (?:fatal )?error: (.*)$", line.strip())
+              t = re.match(r"^(/[^:]+):(\d+): error: -\[(\S+) (\S+)\] : (.*)$", line.strip())
+              if t:
+                  key = ("t", t.group(3), t.group(4))
+                  msg = f"{t.group(3)}.{t.group(4)}: {t.group(5)}"
+                  path, ln = t.group(1), t.group(2)
+              elif m:
+                  key = (m.group(1), m.group(2), m.group(4))
+                  msg, path, ln = m.group(4), m.group(1), m.group(2)
+              elif re.search(r"error:|Testing failed|BUILD FAILED|\*\* TEST FAILED", line):
+                  key = ("x", line.strip()); msg, path, ln = line.strip(), None, None
+              else:
+                  continue
+              if key in seen or len(seen) >= 45: continue
+              seen.add(key)
+              msg = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:900]
+              if path:
+                  print(f"::error file={path.replace(root, '')},line={ln}::{msg}")
+              else:
+                  print(f"::error::{msg}")
+          PY
+          done
+          echo "== tail"; tail -60 build/test.log 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-ci-logs
+          path: |
+            ios/build/test.log
+            ios/build/device.log
+            ios/build/UnitTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

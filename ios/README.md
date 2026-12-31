@@ -55,6 +55,28 @@ After the first pairing it also works over Wi-Fi.
    Save the `.p8` as `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8` (`chmod 600`).
 3. `ASC_KEY_ID=… ASC_ISSUER_ID=… ios/scripts/testflight.sh`
 
+### Xcode Cloud (builds on every push)
+Xcode Cloud builds the app on Apple's machines, signs it and sends it to TestFlight. The Apple Developer
+Program includes 25 hours a month. `ci_scripts/ci_post_clone.sh` generates the Xcode project there
+(it isn't committed) and sets the build number.
+
+One-time setup, on a Mac:
+1. `cd ios && xcodegen && open PDFStudio.xcodeproj`
+2. **Product → Xcode Cloud → Create Workflow**, pick the PDFStudio app, and allow Xcode Cloud to access
+   the GitHub repository when asked.
+3. Edit the workflow:
+   - **Start condition:** Branch Changes on `ios-native-app` (add `main` later), Files and Folders → `ios/`.
+   - **Actions:** Archive, platform iOS, *TestFlight (Internal Testing Only)*. Leave Test out: the UI
+     tests need seed files and the voice tests need a real device.
+   - **Post-Actions:** TestFlight Internal Testing, your internal group. For an external group
+     (testers outside your team, such as Friends), set the Archive's deployment to *TestFlight and
+     App Store* and add TestFlight External Testing; those builds go through Apple's beta review.
+4. Save, then **Start Build** once to check it.
+
+Xcode Cloud numbers builds 1, 2, 3… Earlier uploads of 1.0.0 used timestamps from `scripts/testflight.sh`,
+so Xcode Cloud builds are version 1.0.1. Don't use both for the same version: TestFlight rejects a build
+number lower than an earlier one.
+
 ## Opening files with PDF Studio
 iOS has no "default app for PDFs" setting. The Files app always previews PDFs itself. PDF Studio
 registers as an editor for PDF and Markdown, so it appears in **Share → PDF Studio** (or "Open in…") for any
