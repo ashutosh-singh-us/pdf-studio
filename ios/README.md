@@ -7,7 +7,7 @@ edit Markdown. Free, no account, no ads, no tracking, no network access. Files n
 | | |
 |---|---|
 | **Files** | Opens PDFs and Markdown from the Files app, iCloud Drive, other providers and "Open in…" from any app's share sheet. Edits the file in place and saves automatically |
-| **Read** | Smooth scrolling and pinch zoom, continuous, single and two-page layouts, page strip, Find (system find bar), text selection and copy, links |
+| **Read** | Smooth scrolling and pinch zoom, continuous, single and two-page layouts, page strip, Find (system find bar), text selection and copy, links. **Text size** (Aa button): type a size or use the up/down buttons while you read; each document remembers its own. PDFs zoom (100% = fit width), Markdown changes the font size. Defaults in More → Reading Settings |
 | **Annotate** | Text boxes (size and colour), freehand drawing, highlight (drag across text, or an area), boxes, white-out. Select to move, resize, recolour or delete. Undo and redo everything |
 | **Sign** | Draw or type a signature. Up to five saved on this device only |
 | **Images** | From Photos or Files. Move and resize |

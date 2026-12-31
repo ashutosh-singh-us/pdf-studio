@@ -8,7 +8,10 @@ struct MarkdownEditorView: View {
   @StateObject private var preview = MarkdownPreview()
   @Environment(\.undoManager) private var undoManager
   @Environment(\.horizontalSizeClass) private var sizeClass
-  @AppStorage("mdZoom") private var zoom = 1.0
+  @AppStorage(ReadingSize.showControlKey) private var showSizeBar = false
+  /// Text size in points; each document remembers its own (see ReadingSize).
+  @State private var textSize: Double
+  @State private var showReadingSettings = false
   @State private var mode: Mode
   @State private var showOutline = false
   @State private var share: ShareItem?
@@ -20,7 +23,10 @@ struct MarkdownEditorView: View {
     self.fileURL = fileURL
     // A brand-new (empty) document opens ready to type; existing files open formatted.
     _mode = State(initialValue: document.markdown.isEmpty ? .edit : .preview)
+    _textSize = State(initialValue: ReadingSize.size(for: fileURL?.lastPathComponent, .markdown))
   }
+
+  private var zoom: Double { textSize / ReadingSize.markdownBase }
 
   private var baseName: String { fileURL?.deletingPathExtension().lastPathComponent ?? "Document" }
   private var modes: [Mode] { sizeClass == .regular ? Mode.allCases : [.preview, .edit] }
@@ -37,7 +43,14 @@ struct MarkdownEditorView: View {
         preview.render(document.markdown)
       }
       .onChange(of: mode) { _, m in if m != .edit { preview.render(document.markdown) } }
-      .onChange(of: zoom) { _, z in preview.setZoom(z) }
+      .onChange(of: textSize) { _, size in
+        preview.setZoom(size / ReadingSize.markdownBase)
+        ReadingSize.save(size, for: fileURL?.lastPathComponent, .markdown)
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if showSizeBar { ReadingSizeBar(value: $textSize, kind: .markdown) { showSizeBar = false } }
+      }
+      .sheet(isPresented: $showReadingSettings) { ReadingSettingsView() }
       .onChange(of: sizeClass) { _, c in if c != .regular && mode == .split { mode = .edit } }
       .sheet(isPresented: $showOutline) { outlineSheet }
       .sheet(item: $share) { item in ActivitySheet(items: [item.url]).ignoresSafeArea() }
@@ -67,7 +80,7 @@ struct MarkdownEditorView: View {
 
   private var editor: some View {
     TextEditor(text: text)
-      .font(.system(size: 15 * zoom, design: .monospaced))
+      .font(.system(size: ReadingSize.editorBase * zoom, design: .monospaced))
       .autocorrectionDisabled()
       .textInputAutocapitalization(.never)
       .scrollContentBackground(.hidden)
@@ -112,6 +125,7 @@ struct MarkdownEditorView: View {
       .frame(width: sizeClass == .regular ? 240 : 160)
     }
     ToolbarItemGroup(placement: .topBarTrailing) {
+      Button { withAnimation { showSizeBar.toggle() } } label: { Label("Text Size", systemImage: "textformat.size") }
       if mode != .preview {
         Button { undoManager?.undo(); preview.render(document.markdown) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
           .disabled(!(undoManager?.canUndo ?? false))
@@ -121,10 +135,15 @@ struct MarkdownEditorView: View {
           .disabled(preview.outline.isEmpty)
         Button { find() } label: { Label("Find", systemImage: "magnifyingglass") }
         ControlGroup {
-          Button { zoom = max(0.7, zoom - 0.1) } label: { Label("Smaller", systemImage: "textformat.size.smaller") }
-          Button { zoom = 1 } label: { Text("\(Int((zoom * 100).rounded()))%") }
-          Button { zoom = min(2.0, zoom + 0.1) } label: { Label("Larger", systemImage: "textformat.size.larger") }
+          Button { textSize = ReadingSize.stepped(textSize, up: false, .markdown) } label: {
+            Label("Smaller", systemImage: "textformat.size.smaller")
+          }
+          Button { textSize = ReadingSize.defaultSize(.markdown) } label: { Text("\(Int(textSize.rounded())) pt") }
+          Button { textSize = ReadingSize.stepped(textSize, up: true, .markdown) } label: {
+            Label("Larger", systemImage: "textformat.size.larger")
+          }
         }
+        Button { showReadingSettings = true } label: { Label("Reading Settings…", systemImage: "textformat.size") }
         Divider()
         Button { Task { await exportPDF() } } label: { Label("Export as PDF…", systemImage: "doc.richtext") }
         Button { Task { await printDocument() } } label: { Label("Print…", systemImage: "printer") }
@@ -135,6 +154,7 @@ struct MarkdownEditorView: View {
         }
       } label: { Label("More", systemImage: "ellipsis.circle") }
     }
+    KeyboardDoneButton()
   }
 
   private var outlineSheet: some View {

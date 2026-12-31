@@ -24,12 +24,15 @@ struct PDFEditorView: View {
   @State private var showListen = false
   @State private var showNarratorSetup = false
   @AppStorage("narratorSetupOffered") private var narratorSetupOffered = false
+  @AppStorage(ReadingSize.showControlKey) private var showSizeBar = false
+  @State private var showReadingSettings = false
 
   init(document: StudioDocument, fileURL: URL?) {
     self.document = document
     self.fileURL = fileURL
     let editor = PDFEditor(document: document)
     editor.positionKey = DocumentKey.make(fileURL: fileURL, doc: document.pdf)
+    editor.loadZoom()
     _editor = StateObject(wrappedValue: editor)
   }
 
@@ -77,6 +80,7 @@ struct PDFEditorView: View {
       editor.pdfView.document = nil
       editor.pdfView.document = document.pdf
       editor.positionKey = DocumentKey.make(fileURL: fileURL, doc: document.pdf)
+      editor.loadZoom()
       editor.updatePageLabel()
       chapters.load(doc: document.pdf, fileURL: fileURL, key: editor.positionKey)
     }
@@ -88,6 +92,11 @@ struct PDFEditorView: View {
       .overlay(alignment: .top) { pageBadge }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
+          if showSizeBar {
+            ReadingSizeBar(value: Binding(get: { editor.zoomPercent }, set: { editor.setZoom($0) }), kind: .pdf) {
+              showSizeBar = false
+            }
+          }
           if showThumbnails { ThumbnailStrip(pdfView: editor.pdfView).frame(height: 84) }
           ToolPanel(editor: editor, showSignature: $showSignature, showPhotoPicker: $showPhotoPicker,
                     showImageImporter: $showImageImporter)
@@ -98,6 +107,7 @@ struct PDFEditorView: View {
       .onChange(of: displayMode) { _, mode in
         editor.pdfView.displayMode = mode
         editor.pdfView.autoScales = true
+        DispatchQueue.main.async { editor.reapplyZoom() }
       }
       .sheet(item: $editor.textRequest) { req in
         TextEntrySheet(request: req) { editor.commitText($0) }
@@ -113,6 +123,7 @@ struct PDFEditorView: View {
       .sheet(isPresented: $showNarratorSetup) {
         NarratorSetupView { showNarratorSetup = false }.presentationDetents([.medium, .large])
       }
+      .sheet(isPresented: $showReadingSettings) { ReadingSettingsView() }
       .sheet(isPresented: $showPages) {
         PageOrganizer(editor: editor, baseName: baseName)
       }
@@ -160,6 +171,7 @@ struct PDFEditorView: View {
 
   @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
     ToolbarItemGroup(placement: .topBarTrailing) {
+      Button { withAnimation { showSizeBar.toggle() } } label: { Label("Text Size", systemImage: "textformat.size") }
       Button { showContents = true } label: { Label("Contents", systemImage: "list.bullet") }
       Button { showListen = true } label: { Label("Listen", systemImage: "headphones") }
       Button { undoManager?.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
@@ -178,6 +190,7 @@ struct PDFEditorView: View {
           Text("Two Pages").tag(PDFDisplayMode.twoUpContinuous)
         } label: { Label("Layout", systemImage: "doc.on.doc") }
           .pickerStyle(.menu)
+        Button { showReadingSettings = true } label: { Label("Reading Settings…", systemImage: "textformat.size") }
         Divider()
         Button { shareCopy() } label: { Label("Share / Save a Copy…", systemImage: "square.and.arrow.up") }
         Button { printDocument() } label: { Label("Print…", systemImage: "printer") }
@@ -185,6 +198,7 @@ struct PDFEditorView: View {
         Label("More", systemImage: "ellipsis.circle")
       }
     }
+    KeyboardDoneButton()
   }
 
   private func shareCopy() {
@@ -239,6 +253,7 @@ struct PDFCanvas: UIViewRepresentable {
   func makeUIView(context: Context) -> UIView {
     let host = CanvasHost()
     host.onWindow = { [weak editor] in editor?.viewDidAppear() }
+    host.onResize = { [weak editor] width in editor?.containerResized(width: width) }
     editor.container.translatesAutoresizingMaskIntoConstraints = false
     host.addSubview(editor.container)
     NSLayoutConstraint.activate([
@@ -253,6 +268,11 @@ struct PDFCanvas: UIViewRepresentable {
 
   final class CanvasHost: UIView {
     var onWindow: (() -> Void)?
+    var onResize: ((CGFloat) -> Void)?
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      onResize?(bounds.width)
+    }
     override func didMoveToWindow() {
       super.didMoveToWindow()
       if window != nil { DispatchQueue.main.async { self.onWindow?() } }

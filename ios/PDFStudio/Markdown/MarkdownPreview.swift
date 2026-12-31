@@ -17,6 +17,7 @@ final class MarkdownPreview: NSObject, ObservableObject {
   private var ready = false
   private var pending: String?
   private var lastRendered: String?
+  private var zoom = 1.0
   private var renderWaiters: [CheckedContinuation<Void, Never>] = []
 
   override init() {
@@ -62,7 +63,10 @@ final class MarkdownPreview: NSObject, ObservableObject {
     webView.evaluateJavaScript("window.pdfstudio.scrollToHeading(\(json))", completionHandler: nil)
   }
 
+  /// Text size relative to the page's base size. Kept and re-applied when the page (re)loads.
   func setZoom(_ z: Double) {
+    zoom = z
+    guard ready else { return }
     webView.evaluateJavaScript("window.pdfstudio && window.pdfstudio.setZoom(\(z))", completionHandler: nil)
   }
 
@@ -71,6 +75,7 @@ final class MarkdownPreview: NSObject, ObservableObject {
     switch type {
     case "ready":
       ready = true
+      setZoom(zoom)
       if let p = pending { pending = nil; render(p) }
     case "rendered":
       let items = (msg["outline"] as? [[String: Any]]) ?? []
