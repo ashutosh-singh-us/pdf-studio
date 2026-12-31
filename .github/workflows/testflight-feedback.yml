@@ -1,0 +1,90 @@
+# Copies TestFlight crash reports, screenshot feedback and Xcode Cloud build results from
+# App Store Connect into a PRIVATE repository, every hour and on demand.
+# This repo is public and feedback holds testers' emails and comments, so nothing is written here:
+# the job log shows counts only.
+#
+# Setup (once):
+#   1. Create a private repo for the reports, with a README so it isn't empty (e.g. pdf-studio-feedback).
+#   2. Create a fine-grained token: GitHub Settings > Developer settings > Fine-grained tokens,
+#      repository access: only that repo, permission Contents: Read and write.
+#   3. In this repo: Settings > Secrets and variables > Actions
+#        Secrets:   ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY (whole AuthKey_<id>.p8 file),
+#                   FEEDBACK_REPO_TOKEN (the token from step 2)
+#        Variables: FEEDBACK_REPO (owner/name of the private repo)
+name: TestFlight feedback
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-feedback
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check setup
+        id: setup
+        env:
+          FEEDBACK_REPO: ${{ vars.FEEDBACK_REPO }}
+          HAS_TOKEN: ${{ secrets.FEEDBACK_REPO_TOKEN != '' }}
+          HAS_KEY: ${{ secrets.ASC_PRIVATE_KEY != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' }}
+        run: |
+          missing=""
+          [ -n "$FEEDBACK_REPO" ] || missing="$missing variable FEEDBACK_REPO;"
+          [ "$HAS_TOKEN" = true ] || missing="$missing secret FEEDBACK_REPO_TOKEN;"
+          [ "$HAS_KEY" = true ] || missing="$missing secrets ASC_KEY_ID/ASC_ISSUER_ID/ASC_PRIVATE_KEY;"
+          if [ -n "$missing" ]; then
+            # Skip quietly (no failure email every hour) until the secrets are added.
+            echo "::notice::Not set up yet, skipping. Missing:$missing see the top of this workflow file."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          sparse-checkout: .github/scripts
+          path: src
+
+      - uses: actions/checkout@v5
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          repository: ${{ vars.FEEDBACK_REPO }}
+          token: ${{ secrets.FEEDBACK_REPO_TOKEN }}
+          path: feedback
+
+      - uses: actions/setup-node@v5
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Download feedback
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          APP_BUNDLE_ID: io.github.ashutosh-singh-us.pdfstudio
+          OUT_DIR: feedback
+        run: node src/.github/scripts/testflight-feedback.mjs
+
+      - name: Save to the private repo
+        if: always() && steps.setup.outputs.ready == 'true'
+        working-directory: feedback
+        run: |
+          git config user.name "testflight-feedback"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "No changes."; exit 0; fi
+          git commit -q -m "TestFlight feedback $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push -q
+          echo "Saved."
