@@ -67,6 +67,8 @@ final class PDFEditor: NSObject, ObservableObject {
   @Published private(set) var pageLabel = ""
   @Published private(set) var revision = 0   // bumps when pages change (for thumbnails)
   @Published var message: String?
+  /// Zoom as a percentage of the page width (100: the page fits the width). See ReadingSize.
+  @Published private(set) var zoomPercent: Double = ReadingSize.Kind.pdf.factoryDefault
 
   var undoManager: UndoManager?
 
@@ -140,7 +142,7 @@ final class PDFEditor: NSObject, ObservableObject {
       MainActor.assumeIsolated { self?.updatePageLabel(); self?.scheduleSavePosition() }
     })
     observers.append(nc.addObserver(forName: .PDFViewScaleChanged, object: pdfView, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.refreshOverlay() }
+      MainActor.assumeIsolated { self?.refreshOverlay(); self?.scaleChanged() }
     })
     observers.append(nc.addObserver(forName: .PDFViewAnnotationHit, object: pdfView, queue: .main) { [weak self] note in
       let hit = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation
@@ -177,14 +179,85 @@ final class PDFEditor: NSObject, ObservableObject {
   private func restorePosition() {
     guard !restored else { return }
     restored = true
-    guard let key = positionKey, let mark = ReadingPosition.load(key), mark.page > 0 || mark.y > 0,
-          let page = doc.page(at: min(mark.page, doc.pageCount - 1)) else { return }
-    // Let PDFView finish its first layout, then jump.
+    let mark = positionKey.flatMap(ReadingPosition.load)
+    // Let PDFView finish its first layout, then set the zoom and jump.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
       guard let self else { return }
+      self.applyZoom(self.zoomPercent, keepPlace: mark == nil)
+      guard let mark, mark.page > 0 || mark.y > 0, let page = self.doc.page(at: min(mark.page, self.doc.pageCount - 1)) else { return }
       self.pdfView.go(to: PDFDestination(page: page, at: CGPoint(x: mark.x, y: mark.y)))
       self.updatePageLabel()
     }
+  }
+
+  // MARK: - Zoom (reading size)
+
+  private var applyingZoom = false
+  private var zoomSaveWork: DispatchWorkItem?
+  private var lastWidth: CGFloat = 0
+
+  /// Loads this document's zoom (or the default); applied once the view has a size.
+  func loadZoom() {
+    zoomPercent = ReadingSize.size(for: positionKey, .pdf)
+    if restored { applyZoom(zoomPercent, keepPlace: true) }
+  }
+
+  /// Zoom chosen with the reading size control.
+  func setZoom(_ percent: Double) {
+    let p = ReadingSize.clamp(percent, .pdf)
+    zoomPercent = p
+    applyZoom(p, keepPlace: true)
+    scheduleZoomSave()
+  }
+
+  /// Re-applies the zoom after something reset the scale (layout mode, rotation).
+  func reapplyZoom() {
+    applyZoom(zoomPercent, keepPlace: true)
+  }
+
+  /// Called when the editor's view changes size: keep the same % of the new width.
+  func containerResized(width: CGFloat) {
+    guard abs(width - lastWidth) > 1 else { return }
+    lastWidth = width
+    guard restored, !pdfView.autoScales else { return }
+    DispatchQueue.main.async { [weak self] in self?.reapplyZoom() }
+  }
+
+  private func applyZoom(_ percent: Double, keepPlace: Bool) {
+    let fit = pdfView.scaleFactorForSizeToFit
+    guard fit > 0, pdfView.document != nil else { return }
+    let place = keepPlace ? pdfView.currentDestination : nil
+    applyingZoom = true
+    defer { applyingZoom = false }
+    if abs(percent - 100) < 0.5 {
+      pdfView.autoScales = true
+    } else {
+      pdfView.autoScales = false
+      let scale = fit * CGFloat(percent / 100)
+      pdfView.maxScaleFactor = max(pdfView.maxScaleFactor, scale * 1.05)
+      pdfView.minScaleFactor = min(pdfView.minScaleFactor, scale * 0.95)
+      pdfView.scaleFactor = scale
+    }
+    if let place, let page = place.page { pdfView.go(to: PDFDestination(page: page, at: place.point)) }
+  }
+
+  /// Pinch zoom: show the new size in the control and remember it.
+  private func scaleChanged() {
+    guard !applyingZoom, restored, !pdfView.autoScales else { return }
+    let fit = pdfView.scaleFactorForSizeToFit
+    guard fit > 0 else { return }
+    let p = (Double(pdfView.scaleFactor / fit) * 100).rounded()
+    guard abs(p - zoomPercent) >= 1 else { return }
+    zoomPercent = p
+    scheduleZoomSave()
+  }
+
+  private func scheduleZoomSave() {
+    zoomSaveWork?.cancel()
+    let key = positionKey, value = zoomPercent
+    let work = DispatchWorkItem { ReadingSize.save(value, for: key, .pdf) }
+    zoomSaveWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
   }
 
   private func scheduleSavePosition() {

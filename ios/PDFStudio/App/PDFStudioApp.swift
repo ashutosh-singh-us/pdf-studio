@@ -15,6 +15,7 @@ enum Launcher {
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
   func application(_ application: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+    ReadingSize.migrate()
     _ = ModelDownloader.shared
     _ = Narrator.shared
     _ = NarrationPlayer.shared
